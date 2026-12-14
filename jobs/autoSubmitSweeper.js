@@ -1,5 +1,6 @@
 import { getCollections } from "../config/db.js";
 import { scoreAndFinalizeAttempt } from "../utils/scoring.js";
+import { removeActiveStudent } from "../sockets/proctorSocket.js";
 
 export function startAutoSubmitSweeper(io) {
   const intervalMs = 15 * 1000;
@@ -23,10 +24,7 @@ export function startAutoSubmitSweeper(io) {
             reason: "Time expired",
             status: "auto_submitted",
           });
-          io.to(`admin:exam:${att.examId.toString()}`).emit("student:status", {
-            attemptId: att._id.toString(),
-            status: "auto_submitted",
-          });
+          removeActiveStudent(io, att._id.toString(), att.examId.toString());
         }
       }
     } catch (err) {

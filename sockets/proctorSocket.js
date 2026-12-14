@@ -7,6 +7,22 @@ import { scoreAndFinalizeAttempt } from "../utils/scoring.js";
 const activeStudents = new Map();
 const disconnectTimers = new Map();
 
+export function removeActiveStudent(io, attemptId, examId) {
+  if (!attemptId) return;
+  if (disconnectTimers.has(attemptId)) {
+    clearTimeout(disconnectTimers.get(attemptId));
+    disconnectTimers.delete(attemptId);
+  }
+  activeStudents.delete(attemptId);
+  if (io) {
+    if (examId) {
+      io.to(`admin:exam:${examId}`).to("admin:global").emit("student:left", { attemptId });
+    } else {
+      io.to("admin:global").emit("student:left", { attemptId });
+    }
+  }
+}
+
 export function setupProctorSockets(io) {
   io.use(async (socket, next) => {
     try {
@@ -123,11 +139,7 @@ export function setupProctorSockets(io) {
                 reason: "Ended by instructor",
                 status: "terminated",
               });
-              io.to(`admin:exam:${finalized.examId.toString()}`).emit("student:status", {
-                attemptId,
-                status: "terminated",
-              });
-              activeStudents.delete(attemptId);
+              removeActiveStudent(io, attemptId, finalized.examId.toString());
             }
           } else if (examId) {
             await exams.updateOne(
@@ -145,7 +157,7 @@ export function setupProctorSockets(io) {
                 reason: "Exam ended by instructor",
                 status: "auto_submitted",
               });
-              activeStudents.delete(aid);
+              removeActiveStudent(io, aid, examId);
             }
             io.to(`admin:exam:${examId}`).emit("exam:ended_all", { examId });
           }
@@ -300,19 +312,32 @@ export function setupProctorSockets(io) {
             reason: `Violation limit (${maxV}) reached`,
             status: "terminated",
           });
-          activeStudents.delete(attemptId);
+          removeActiveStudent(io, attemptId, examId);
         }
       } catch (err) {
         console.error("[Socket violation]", err.message);
       }
     });
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
       if (socket.attemptId && socket.examId) {
         const attemptId = socket.attemptId;
         const examId = socket.examId;
         const presence = activeStudents.get(attemptId);
         if (presence && presence.socketId === socket.id) {
+          try {
+            const { attempts } = getCollections();
+            const att = ObjectId.isValid(attemptId)
+              ? await attempts.findOne({ _id: new ObjectId(attemptId) })
+              : null;
+            if (att && att.status !== "in_progress") {
+              removeActiveStudent(io, attemptId, examId);
+              return;
+            }
+          } catch {
+            // Fall through to mark disconnected if DB check fails
+          }
+
           presence.status = "disconnected";
           io.to(`admin:exam:${examId}`).to("admin:global").emit("student:presence", presence);
 

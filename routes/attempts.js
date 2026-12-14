@@ -5,6 +5,7 @@ import { getCollections } from "../config/db.js";
 import { verifyToken, requireUser } from "../middleware/verifyToken.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { scoreAndFinalizeAttempt } from "../utils/scoring.js";
+import { removeActiveStudent } from "../sockets/proctorSocket.js";
 
 const router = Router();
 
@@ -250,6 +251,8 @@ router.post("/:id/submit", async (req, res) => {
     attempt.status === "in_progress"
       ? await scoreAndFinalizeAttempt(attempt._id, "submitted")
       : attempt;
+
+  removeActiveStudent(req.app.get("io"), attempt._id.toString(), attempt.examId.toString());
 
   const exam = await exams.findOne({ _id: attempt.examId });
   const showResult = exam?.settings?.showResultToStudent ?? true;
