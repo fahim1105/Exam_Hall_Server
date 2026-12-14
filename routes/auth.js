@@ -2,7 +2,6 @@ import { Router } from "express";
 import { z } from "zod";
 import { getCollections } from "../config/db.js";
 import { verifyToken } from "../middleware/verifyToken.js";
-import { env } from "../config/env.js";
 
 const router = Router();
 
@@ -38,14 +37,12 @@ router.post("/sync", verifyToken, async (req, res) => {
   }
 
   if (!user) {
-    const isSeedAdmin =
-      normalizedEmail && normalizedEmail === env.seedAdminEmail.toLowerCase();
     const newUser = {
       uid,
       name: body.name || tokenName || "Student",
       email: normalizedEmail,
       photoURL: body.photoURL || picture || "",
-      role: isSeedAdmin ? "admin" : "student",
+      role: "student",
       studentId: body.studentId || "",
       blocked: false,
       createdAt: new Date(),

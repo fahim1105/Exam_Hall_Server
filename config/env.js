@@ -10,6 +10,4 @@ export const env = {
   dbName: process.env.DB_NAME || "examhall",
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "",
   firebaseServiceAccountPath: process.env.FIREBASE_SERVICE_ACCOUNT_PATH || "",
-  seedAdminEmail: process.env.SEED_ADMIN_EMAIL || "admin@examhall.edu",
-  seedAdminName: process.env.SEED_ADMIN_NAME || "Head Proctor",
 };

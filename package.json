@@ -6,8 +6,7 @@
   "main": "index.js",
   "scripts": {
     "dev": "node --watch index.js",
-    "start": "node index.js",
-    "seed": "node scripts/seed.js"
+    "start": "node index.js"
   },
   "dependencies": {
     "compression": "^1.8.0",
