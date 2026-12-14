@@ -1,0 +1,27 @@
+{
+  "name": "examhall-server",
+  "version": "1.0.0",
+  "description": "ExamHall online exam platform backend",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node --watch index.js",
+    "start": "node index.js",
+    "seed": "node scripts/seed.js"
+  },
+  "dependencies": {
+    "compression": "^1.8.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "firebase-admin": "^13.2.0",
+    "helmet": "^8.1.0",
+    "mongodb": "^6.15.0",
+    "morgan": "^1.10.0",
+    "nanoid": "^5.1.5",
+    "socket.io": "^4.8.1",
+    "stripe": "^18.0.0",
+    "zod": "^3.24.2"
+  }
+}

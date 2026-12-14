@@ -1,0 +1,181 @@
+import { Router } from "express";
+import { ObjectId } from "mongodb";
+import { getCollections } from "../config/db.js";
+import { verifyToken, requireUser } from "../middleware/verifyToken.js";
+import { requireRole } from "../middleware/requireRole.js";
+import { AppError } from "../middleware/errorHandler.js";
+
+const router = Router();
+
+function toObjectId(id) {
+  if (!ObjectId.isValid(id)) throw new AppError("Invalid ID format", 400);
+  return new ObjectId(id);
+}
+
+router.use(verifyToken, requireUser, requireRole("admin"));
+
+router.get("/dashboard", async (_req, res) => {
+  const { exams, users, attempts } = getCollections();
+
+  const [totalExams, liveExams, totalStudents, totalAttempts, recentExams, finishedAttempts] =
+    await Promise.all([
+      exams.countDocuments({}),
+      exams.countDocuments({ status: "live" }),
+      users.countDocuments({ role: "student" }),
+      attempts.countDocuments({}),
+      exams.find({}).sort({ createdAt: -1 }).limit(5).toArray(),
+      attempts
+        .find({ status: { $in: ["submitted", "auto_submitted", "terminated"] } })
+        .project({ score: 1, totalMarks: 1 })
+        .limit(500)
+        .toArray(),
+    ]);
+
+  const buckets = [
+    { range: "0-39%", count: 0 },
+    { range: "40-59%", count: 0 },
+    { range: "60-79%", count: 0 },
+    { range: "80-100%", count: 0 },
+  ];
+
+  for (const att of finishedAttempts) {
+    const pct = att.totalMarks > 0 ? (att.score / att.totalMarks) * 100 : 0;
+    if (pct < 40) buckets[0].count += 1;
+    else if (pct < 60) buckets[1].count += 1;
+    else if (pct < 80) buckets[2].count += 1;
+    else buckets[3].count += 1;
+  }
+
+  res.json({
+    stats: { totalExams, liveExams, totalStudents, totalAttempts },
+    recentExams,
+    scoreDistribution: buckets,
+  });
+});
+
+router.get("/exam/:examId", async (req, res) => {
+  const examId = toObjectId(req.params.examId);
+  const { exams, attempts, users } = getCollections();
+
+  const exam = await exams.findOne({ _id: examId });
+  if (!exam) throw new AppError("Exam not found", 404);
+
+  const list = await attempts.find({ examId }).sort({ startedAt: -1 }).toArray();
+  const studentIds = [...new Set(list.map((a) => a.studentId.toString()))].map(
+    (id) => new ObjectId(id)
+  );
+  const studentDocs =
+    studentIds.length > 0
+      ? await users.find({ _id: { $in: studentIds } }).toArray()
+      : [];
+  const studentMap = new Map(studentDocs.map((u) => [u._id.toString(), u]));
+
+  const enriched = list.map((a) => {
+    const stu = studentMap.get(a.studentId.toString());
+    return {
+      ...a,
+      student: stu
+        ? { _id: stu._id, name: stu.name, email: stu.email, studentId: stu.studentId }
+        : null,
+    };
+  });
+
+  res.json({ exam, attempts: enriched });
+});
+
+router.get("/attempt/:attemptId", async (req, res) => {
+  const attemptId = toObjectId(req.params.attemptId);
+  const { attempts, exams, questions, users, violations } = getCollections();
+
+  const attempt = await attempts.findOne({ _id: attemptId });
+  if (!attempt) throw new AppError("Attempt not found", 404);
+
+  const [exam, examQuestions, student, violationLogs] = await Promise.all([
+    exams.findOne({ _id: attempt.examId }),
+    questions.find({ examId: attempt.examId }).sort({ order: 1 }).toArray(),
+    users.findOne({ _id: attempt.studentId }),
+    violations.find({ attemptId }).sort({ createdAt: 1 }).toArray(),
+  ]);
+
+  res.json({ attempt, exam, questions: examQuestions, student, violations: violationLogs });
+});
+
+router.get("/exam/:examId/export", async (req, res) => {
+  const examId = toObjectId(req.params.examId);
+  const { exams, attempts, users } = getCollections();
+
+  const exam = await exams.findOne({ _id: examId });
+  if (!exam) throw new AppError("Exam not found", 404);
+
+  const list = await attempts.find({ examId }).sort({ startedAt: -1 }).toArray();
+  const studentIds = [...new Set(list.map((a) => a.studentId.toString()))].map(
+    (id) => new ObjectId(id)
+  );
+  const studentDocs =
+    studentIds.length > 0
+      ? await users.find({ _id: { $in: studentIds } }).toArray()
+      : [];
+  const studentMap = new Map(studentDocs.map((u) => [u._id.toString(), u]));
+
+  const escapeCsv = (val) => {
+    const str = String(val ?? "");
+    if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const headers = [
+    "Name",
+    "Email",
+    "Student ID",
+    "Status",
+    "Score",
+    "Total Marks",
+    "Violations",
+    "Away Seconds",
+    "Started At",
+    "Submitted At",
+  ];
+
+  const rows = list.map((a) => {
+    const stu = studentMap.get(a.studentId.toString());
+    return [
+      stu?.name || "",
+      stu?.email || "",
+      stu?.studentId || "",
+      a.status,
+      a.score ?? 0,
+      a.totalMarks ?? 0,
+      a.violationCount ?? 0,
+      Math.round((a.totalAwayMs ?? 0) / 1000),
+      a.startedAt ? new Date(a.startedAt).toISOString() : "",
+      a.submittedAt ? new Date(a.submittedAt).toISOString() : "",
+    ]
+      .map(escapeCsv)
+      .join(",");
+  });
+
+  const csv = [headers.join(","), ...rows].join("\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="exam-results-${examId.toString()}.csv"`
+  );
+  res.send(csv);
+});
+
+router.delete("/attempt/:attemptId", async (req, res) => {
+  const attemptId = toObjectId(req.params.attemptId);
+  const { attempts, violations } = getCollections();
+
+  const result = await attempts.deleteOne({ _id: attemptId });
+  if (result.deletedCount === 0) {
+    throw new AppError("Attempt not found", 404);
+  }
+
+  await violations.deleteMany({ attemptId });
+  res.json({ deleted: true });
+});
+
+export default router;
