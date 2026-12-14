@@ -45,12 +45,48 @@ export function setupProctorSockets(io) {
     if (user.role === "admin") {
       socket.join("admin:global");
 
-      socket.on("admin:join_monitor", ({ examId }) => {
+      socket.on("admin:join_monitor", async ({ examId }) => {
         if (examId) socket.join(`admin:exam:${examId}`);
         const list = Array.from(activeStudents.values()).filter(
           (s) => !examId || s.examId === examId
         );
         socket.emit("admin:presence_snapshot", { students: list });
+
+        try {
+          const activeIds = list
+            .map((s) => s.attemptId)
+            .filter((id) => ObjectId.isValid(id))
+            .map((id) => new ObjectId(id));
+
+          if (activeIds.length === 0) {
+            socket.emit("admin:violations_snapshot", { violations: [] });
+            return;
+          }
+
+          const { violations } = getCollections();
+          const nameByAttempt = new Map(list.map((s) => [s.attemptId, s.name]));
+          const recent = await violations
+            .find({ attemptId: { $in: activeIds } })
+            .sort({ createdAt: -1 })
+            .limit(50)
+            .toArray();
+
+          socket.emit("admin:violations_snapshot", {
+            violations: recent.map((v) => ({
+              _id: v._id,
+              attemptId: v.attemptId.toString(),
+              examId: v.examId.toString(),
+              studentId: v.studentId?.toString(),
+              studentName: nameByAttempt.get(v.attemptId.toString()) || "Student",
+              type: v.type,
+              severity: v.severity,
+              meta: v.meta,
+              createdAt: v.createdAt,
+            })),
+          });
+        } catch (err) {
+          console.error("[Socket admin:join_monitor]", err.message);
+        }
       });
 
       socket.on("admin:request_stream", ({ attemptId }) => {
