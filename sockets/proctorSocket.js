@@ -263,23 +263,30 @@ export function setupProctorSockets(io) {
 
         await violations.insertOne(doc);
 
-        const inc = { violationCount: 1 };
+        const isReturnEvent = type === "tab_returned" || type === "window_focus";
+        const inc = {};
+        if (!isReturnEvent) {
+          inc.violationCount = 1;
+        }
         if (typeof meta?.durationMs === "number" && meta.durationMs > 0) {
           inc.totalAwayMs = meta.durationMs;
         }
 
-        const updated = await attempts.findOneAndUpdate(
-          { _id: new ObjectId(attemptId) },
-          { $inc: inc },
-          { returnDocument: "after" }
-        );
+        const updated =
+          Object.keys(inc).length > 0
+            ? await attempts.findOneAndUpdate(
+                { _id: new ObjectId(attemptId) },
+                { $inc: inc },
+                { returnDocument: "after" }
+              )
+            : attempt;
 
         const existingPresence = activeStudents.get(attemptId);
         if (existingPresence) {
           existingPresence.violationCount = updated.violationCount;
           if (type === "tab_hidden" || type === "window_blur") {
             existingPresence.status = "away";
-          } else if (type === "tab_returned" || type === "window_focus") {
+          } else if (isReturnEvent) {
             existingPresence.status = "online";
           }
           io.to(`admin:exam:${examId}`).to("admin:global").emit("student:presence", existingPresence);
@@ -300,19 +307,21 @@ export function setupProctorSockets(io) {
 
         io.to(`admin:exam:${examId}`).to("admin:global").emit("admin:violation", eventPayload);
 
-        const exam = await exams.findOne({ _id: new ObjectId(examId) });
-        const maxV = exam?.settings?.maxViolations ?? 5;
-        if (
-          exam?.settings?.autoSubmitOnMaxViolations &&
-          updated.violationCount >= maxV
-        ) {
-          await scoreAndFinalizeAttempt(attemptId, "terminated");
-          io.to(`attempt:${attemptId}`).emit("exam:force_ended", {
-            attemptId,
-            reason: `Violation limit (${maxV}) reached`,
-            status: "terminated",
-          });
-          removeActiveStudent(io, attemptId, examId);
+        if (!isReturnEvent) {
+          const exam = await exams.findOne({ _id: new ObjectId(examId) });
+          const maxV = exam?.settings?.maxViolations ?? 5;
+          if (
+            exam?.settings?.autoSubmitOnMaxViolations &&
+            updated.violationCount >= maxV
+          ) {
+            await scoreAndFinalizeAttempt(attemptId, "terminated");
+            io.to(`attempt:${attemptId}`).emit("exam:force_ended", {
+              attemptId,
+              reason: `Violation limit (${maxV}) reached`,
+              status: "terminated",
+            });
+            removeActiveStudent(io, attemptId, examId);
+          }
         }
       } catch (err) {
         console.error("[Socket violation]", err.message);
