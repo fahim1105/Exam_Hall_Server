@@ -14,6 +14,7 @@ const questionSchema = z.object({
   correctIndex: z.number().int().min(0),
   marks: z.number().min(0.5).max(100).default(1),
   explanation: z.string().trim().max(2000).optional().default(""),
+  imageUrl: z.string().trim().max(500000).optional().default(""),
   order: z.number().int().min(0).optional(),
 });
 
@@ -51,6 +52,7 @@ router.post("/exam/:examId", async (req, res) => {
     correctIndex: body.correctIndex,
     marks: body.marks ?? exam.settings?.marksPerQuestion ?? 1,
     explanation: body.explanation || "",
+    imageUrl: body.imageUrl || "",
     order: body.order ?? count,
   };
 
@@ -78,6 +80,7 @@ router.post("/exam/:examId/bulk", async (req, res) => {
       correctIndex: q.correctIndex,
       marks: q.marks ?? exam.settings?.marksPerQuestion ?? 1,
       explanation: q.explanation || "",
+      imageUrl: q.imageUrl || "",
       order: startOrder + idx,
     };
   });

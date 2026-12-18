@@ -22,6 +22,7 @@ const settingsSchema = z.object({
   negativeMarkValue: z.number().min(0).max(10).default(0.25),
   marksPerQuestion: z.number().min(0.5).max(100).default(1),
   showResultToStudent: z.boolean().default(true),
+  passPercentage: z.number().min(0).max(100).default(40),
   maxViolations: z.number().int().min(1).max(50).default(5),
   autoSubmitOnMaxViolations: z.boolean().default(true),
   requireCamera: z.boolean().default(true),

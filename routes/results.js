@@ -132,14 +132,20 @@ router.get("/exam/:examId/export", async (req, res) => {
     "Status",
     "Score",
     "Total Marks",
+    "Percentage",
+    "Result",
     "Violations",
     "Away Seconds",
     "Started At",
     "Submitted At",
   ];
 
+  const passPct = exam.settings?.passPercentage ?? 40;
   const rows = list.map((a) => {
     const stu = studentMap.get(a.studentId.toString());
+    const pct = a.totalMarks > 0 ? Math.round(((a.score ?? 0) / a.totalMarks) * 100) : 0;
+    const passedLabel =
+      a.status === "in_progress" ? "In Progress" : pct >= passPct ? "Passed" : "Failed";
     return [
       stu?.name || "",
       stu?.email || "",
@@ -147,6 +153,8 @@ router.get("/exam/:examId/export", async (req, res) => {
       a.status,
       a.score ?? 0,
       a.totalMarks ?? 0,
+      `${pct}%`,
+      passedLabel,
       a.violationCount ?? 0,
       Math.round((a.totalAwayMs ?? 0) / 1000),
       a.startedAt ? new Date(a.startedAt).toISOString() : "",

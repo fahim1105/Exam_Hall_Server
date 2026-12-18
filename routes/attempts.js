@@ -47,6 +47,7 @@ function sanitizeQuestionsForStudent(questionsList, attempt) {
     return {
       _id: q._id,
       text: q.text,
+      imageUrl: q.imageUrl || "",
       options,
       marks: q.marks,
     };
