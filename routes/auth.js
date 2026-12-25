@@ -48,8 +48,19 @@ router.post("/sync", verifyToken, async (req, res) => {
       blocked: false,
       createdAt: new Date(),
     };
-    const result = await users.insertOne(newUser);
-    user = { _id: result.insertedId, ...newUser };
+    try {
+      const result = await users.insertOne(newUser);
+      user = { _id: result.insertedId, ...newUser };
+    } catch (err) {
+      if (err?.code === 11000) {
+        user =
+          (await users.findOne({ uid })) ||
+          (normalizedEmail ? await users.findOne({ email: normalizedEmail }) : null);
+        if (!user) throw err;
+      } else {
+        throw err;
+      }
+    }
   } else if (body.name || body.studentId || body.photoURL) {
     const updates = {};
     if (body.name && !user.name) updates.name = body.name;
