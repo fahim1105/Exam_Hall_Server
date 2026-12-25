@@ -63,9 +63,18 @@ router.get("/validate/:token", async (req, res) => {
 // Admin endpoints
 router.use(verifyToken, requireUser, requireRole("admin"));
 
+function assertExamOwner(exam, userId) {
+  if (!exam) throw new AppError("Exam not found", 404);
+  if (exam.createdBy?.toString() !== userId.toString()) {
+    throw new AppError("Access denied", 403);
+  }
+}
+
 router.get("/exam/:examId", async (req, res) => {
   const examId = toObjectId(req.params.examId);
-  const { invites } = getCollections();
+  const { exams, invites } = getCollections();
+  const exam = await exams.findOne({ _id: examId });
+  assertExamOwner(exam, req.user._id);
   const list = await invites.find({ examId }).sort({ createdAt: -1 }).toArray();
   res.json({ invites: list });
 });
@@ -76,7 +85,7 @@ router.post("/exam/:examId", async (req, res) => {
   const { exams, invites } = getCollections();
 
   const exam = await exams.findOne({ _id: examId });
-  if (!exam) throw new AppError("Exam not found", 404);
+  assertExamOwner(exam, req.user._id);
 
   const doc = {
     examId,
@@ -94,17 +103,25 @@ router.post("/exam/:examId", async (req, res) => {
 
 router.patch("/:id/revoke", async (req, res) => {
   const inviteId = toObjectId(req.params.id);
-  const { invites } = getCollections();
-  const upd = await invites.updateOne({ _id: inviteId }, { $set: { active: false } });
-  if (upd.matchedCount === 0) throw new AppError("Invite not found", 404);
+  const { exams, invites } = getCollections();
+  const invite = await invites.findOne({ _id: inviteId });
+  if (!invite) throw new AppError("Invite not found", 404);
+  const exam = await exams.findOne({ _id: invite.examId });
+  assertExamOwner(exam, req.user._id);
+
+  await invites.updateOne({ _id: inviteId }, { $set: { active: false } });
   res.json({ message: "Invite revoked" });
 });
 
 router.delete("/:id", async (req, res) => {
   const inviteId = toObjectId(req.params.id);
-  const { invites } = getCollections();
-  const del = await invites.deleteOne({ _id: inviteId });
-  if (del.deletedCount === 0) throw new AppError("Invite not found", 404);
+  const { exams, invites } = getCollections();
+  const invite = await invites.findOne({ _id: inviteId });
+  if (!invite) throw new AppError("Invite not found", 404);
+  const exam = await exams.findOne({ _id: invite.examId });
+  assertExamOwner(exam, req.user._id);
+
+  await invites.deleteOne({ _id: inviteId });
   res.json({ message: "Invite deleted" });
 });
 

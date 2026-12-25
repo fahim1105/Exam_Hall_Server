@@ -9,6 +9,7 @@ const syncSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   studentId: z.string().trim().max(64).optional(),
   photoURL: z.string().url().optional().or(z.literal("")),
+  role: z.enum(["student", "admin"]).optional(),
 });
 
 router.post("/sync", verifyToken, async (req, res) => {
@@ -42,7 +43,7 @@ router.post("/sync", verifyToken, async (req, res) => {
       name: body.name || tokenName || "Student",
       email: normalizedEmail,
       photoURL: body.photoURL || picture || "",
-      role: "student",
+      role: body.role === "admin" ? "admin" : "student",
       studentId: body.studentId || "",
       blocked: false,
       createdAt: new Date(),

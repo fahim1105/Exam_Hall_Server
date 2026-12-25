@@ -9,16 +9,20 @@ const disconnectTimers = new Map();
 
 export function removeActiveStudent(io, attemptId, examId) {
   if (!attemptId) return;
+  const existing = activeStudents.get(attemptId);
+  const ownerId = existing?.examCreatedBy;
   if (disconnectTimers.has(attemptId)) {
     clearTimeout(disconnectTimers.get(attemptId));
     disconnectTimers.delete(attemptId);
   }
   activeStudents.delete(attemptId);
   if (io) {
-    if (examId) {
-      io.to(`admin:exam:${examId}`).to("admin:global").emit("student:left", { attemptId });
-    } else {
-      io.to("admin:global").emit("student:left", { attemptId });
+    if (examId && ownerId) {
+      io.to(`admin:exam:${examId}`).to(`admin:user:${ownerId}`).emit("student:left", { attemptId });
+    } else if (ownerId) {
+      io.to(`admin:user:${ownerId}`).emit("student:left", { attemptId });
+    } else if (examId) {
+      io.to(`admin:exam:${examId}`).emit("student:left", { attemptId });
     }
   }
 }
@@ -43,12 +47,26 @@ export function setupProctorSockets(io) {
     const user = socket.user;
 
     if (user.role === "admin") {
-      socket.join("admin:global");
+      const ownerId = user._id.toString();
+      socket.join(`admin:user:${ownerId}`);
 
       socket.on("admin:join_monitor", async ({ examId }) => {
-        if (examId) socket.join(`admin:exam:${examId}`);
+        const { exams, violations } = getCollections();
+        socket.monitoredExamId = examId || null;
+
+        if (examId) {
+          if (!ObjectId.isValid(examId)) return;
+          const exam = await exams.findOne({ _id: new ObjectId(examId) });
+          if (!exam || exam.createdBy?.toString() !== ownerId) {
+            socket.emit("admin:presence_snapshot", { students: [] });
+            socket.emit("admin:violations_snapshot", { violations: [] });
+            return;
+          }
+          socket.join(`admin:exam:${examId}`);
+        }
+
         const list = Array.from(activeStudents.values()).filter(
-          (s) => !examId || s.examId === examId
+          (s) => s.examCreatedBy === ownerId && (!examId || s.examId === examId)
         );
         socket.emit("admin:presence_snapshot", { students: list });
 
@@ -63,7 +81,6 @@ export function setupProctorSockets(io) {
             return;
           }
 
-          const { violations } = getCollections();
           const nameByAttempt = new Map(list.map((s) => [s.attemptId, s.name]));
           const recent = await violations
             .find({ attemptId: { $in: activeIds } })
@@ -91,7 +108,7 @@ export function setupProctorSockets(io) {
 
       socket.on("admin:request_stream", ({ attemptId }) => {
         const student = activeStudents.get(attemptId);
-        if (student) {
+        if (student && student.examCreatedBy === ownerId) {
           io.to(student.socketId).emit("webrtc:request_offer", {
             adminSocketId: socket.id,
             attemptId,
@@ -118,15 +135,22 @@ export function setupProctorSockets(io) {
       // Admin -> Student voice signaling
       socket.on("admin:voice_offer", ({ attemptId, offer, isBroadcast }) => {
         if (isBroadcast) {
-          socket.broadcast.emit("admin:voice_offer", {
-            offer,
-            adminSocketId: socket.id,
-            adminName: user.name,
-            isBroadcast: true,
-          });
+          for (const student of activeStudents.values()) {
+            if (
+              student.examCreatedBy === ownerId &&
+              (!socket.monitoredExamId || student.examId === socket.monitoredExamId)
+            ) {
+              io.to(student.socketId).emit("admin:voice_offer", {
+                offer,
+                adminSocketId: socket.id,
+                adminName: user.name,
+                isBroadcast: true,
+              });
+            }
+          }
         } else if (attemptId) {
           const student = activeStudents.get(attemptId);
-          if (student) {
+          if (student && student.examCreatedBy === ownerId) {
             io.to(student.socketId).emit("admin:voice_offer", {
               offer,
               adminSocketId: socket.id,
@@ -146,16 +170,25 @@ export function setupProctorSockets(io) {
 
       socket.on("admin:voice_stop", ({ attemptId, isBroadcast }) => {
         if (isBroadcast) {
-          socket.broadcast.emit("admin:voice_stop");
+          for (const student of activeStudents.values()) {
+            if (
+              student.examCreatedBy === ownerId &&
+              (!socket.monitoredExamId || student.examId === socket.monitoredExamId)
+            ) {
+              io.to(student.socketId).emit("admin:voice_stop");
+            }
+          }
         } else if (attemptId) {
           const student = activeStudents.get(attemptId);
-          if (student) io.to(student.socketId).emit("admin:voice_stop");
+          if (student && student.examCreatedBy === ownerId) {
+            io.to(student.socketId).emit("admin:voice_stop");
+          }
         }
       });
 
       socket.on("admin:send_warning", ({ attemptId, message }) => {
         const student = activeStudents.get(attemptId);
-        if (student && message) {
+        if (student && student.examCreatedBy === ownerId && message) {
           io.to(student.socketId).emit("student:admin_message", {
             message,
             from: user.name,
@@ -167,7 +200,11 @@ export function setupProctorSockets(io) {
       socket.on("admin:force_end", async ({ attemptId, examId }) => {
         try {
           const { attempts, exams } = getCollections();
-          if (attemptId) {
+          if (attemptId && ObjectId.isValid(attemptId)) {
+            const att = await attempts.findOne({ _id: new ObjectId(attemptId) });
+            const exam = att ? await exams.findOne({ _id: att.examId }) : null;
+            if (!exam || exam.createdBy?.toString() !== ownerId) return;
+
             const finalized = await scoreAndFinalizeAttempt(attemptId, "terminated");
             if (finalized) {
               io.to(`attempt:${attemptId}`).emit("exam:force_ended", {
@@ -177,7 +214,10 @@ export function setupProctorSockets(io) {
               });
               removeActiveStudent(io, attemptId, finalized.examId.toString());
             }
-          } else if (examId) {
+          } else if (examId && ObjectId.isValid(examId)) {
+            const exam = await exams.findOne({ _id: new ObjectId(examId) });
+            if (!exam || exam.createdBy?.toString() !== ownerId) return;
+
             await exams.updateOne(
               { _id: new ObjectId(examId) },
               { $set: { status: "ended" } }
@@ -215,14 +255,17 @@ export function setupProctorSockets(io) {
         disconnectTimers.delete(attemptId);
       }
 
-      const { attempts } = getCollections();
-      const attempt = ObjectId.isValid(attemptId)
-        ? await attempts.findOne({ _id: new ObjectId(attemptId) })
-        : null;
+      const { attempts, exams } = getCollections();
+      const [attempt, exam] = await Promise.all([
+        ObjectId.isValid(attemptId) ? attempts.findOne({ _id: new ObjectId(attemptId) }) : null,
+        ObjectId.isValid(examId) ? exams.findOne({ _id: new ObjectId(examId) }) : null,
+      ]);
 
+      const examCreatedBy = exam?.createdBy?.toString() || "";
       const presence = {
         attemptId,
         examId,
+        examCreatedBy,
         socketId: socket.id,
         studentId: user._id.toString(),
         name: user.name,
@@ -235,7 +278,11 @@ export function setupProctorSockets(io) {
       };
       activeStudents.set(attemptId, presence);
 
-      io.to(`admin:exam:${examId}`).to("admin:global").emit("student:presence", presence);
+      if (examCreatedBy) {
+        io.to(`admin:exam:${examId}`).to(`admin:user:${examCreatedBy}`).emit("student:presence", presence);
+      } else {
+        io.to(`admin:exam:${examId}`).emit("student:presence", presence);
+      }
     });
 
     socket.on("student:progress", ({ attemptId, examId, answeredCount, status }) => {
@@ -243,7 +290,10 @@ export function setupProctorSockets(io) {
       if (existing) {
         if (typeof answeredCount === "number") existing.answeredCount = answeredCount;
         if (status) existing.status = status;
-        io.to(`admin:exam:${examId}`).to("admin:global").emit("student:presence", existing);
+        const target = existing.examCreatedBy
+          ? io.to(`admin:exam:${examId}`).to(`admin:user:${existing.examCreatedBy}`)
+          : io.to(`admin:exam:${examId}`);
+        target.emit("student:presence", existing);
       }
     });
 
@@ -318,6 +368,7 @@ export function setupProctorSockets(io) {
             : attempt;
 
         const existingPresence = activeStudents.get(attemptId);
+        const ownerId = existingPresence?.examCreatedBy;
         if (existingPresence) {
           existingPresence.violationCount = updated.violationCount;
           if (type === "tab_hidden" || type === "window_blur") {
@@ -325,7 +376,10 @@ export function setupProctorSockets(io) {
           } else if (isReturnEvent) {
             existingPresence.status = "online";
           }
-          io.to(`admin:exam:${examId}`).to("admin:global").emit("student:presence", existingPresence);
+          const target = ownerId
+            ? io.to(`admin:exam:${examId}`).to(`admin:user:${ownerId}`)
+            : io.to(`admin:exam:${examId}`);
+          target.emit("student:presence", existingPresence);
         }
 
         const eventPayload = {
@@ -341,7 +395,10 @@ export function setupProctorSockets(io) {
           createdAt: doc.createdAt,
         };
 
-        io.to(`admin:exam:${examId}`).to("admin:global").emit("admin:violation", eventPayload);
+        const violationTarget = ownerId
+          ? io.to(`admin:exam:${examId}`).to(`admin:user:${ownerId}`)
+          : io.to(`admin:exam:${examId}`);
+        violationTarget.emit("admin:violation", eventPayload);
 
         if (!isReturnEvent) {
           const exam = await exams.findOne({ _id: new ObjectId(examId) });
@@ -384,7 +441,11 @@ export function setupProctorSockets(io) {
           }
 
           presence.status = "disconnected";
-          io.to(`admin:exam:${examId}`).to("admin:global").emit("student:presence", presence);
+          const ownerId = presence.examCreatedBy;
+          const presenceTarget = ownerId
+            ? io.to(`admin:exam:${examId}`).to(`admin:user:${ownerId}`)
+            : io.to(`admin:exam:${examId}`);
+          presenceTarget.emit("student:presence", presence);
 
           const timer = setTimeout(async () => {
             disconnectTimers.delete(attemptId);
@@ -405,7 +466,10 @@ export function setupProctorSockets(io) {
                   createdAt: new Date(),
                 });
                 await attempts.updateOne({ _id: att._id }, { $inc: { violationCount: 1 } });
-                io.to(`admin:exam:${examId}`).to("admin:global").emit("admin:violation", {
+                const alertTarget = ownerId
+                  ? io.to(`admin:exam:${examId}`).to(`admin:user:${ownerId}`)
+                  : io.to(`admin:exam:${examId}`);
+                alertTarget.emit("admin:violation", {
                   attemptId,
                   examId,
                   studentName: user.name,

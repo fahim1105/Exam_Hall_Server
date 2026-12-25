@@ -50,13 +50,20 @@ function toObjectId(id) {
   return new ObjectId(id);
 }
 
+function assertExamOwner(exam, userId) {
+  if (!exam) throw new AppError("Exam not found", 404);
+  if (exam.createdBy?.toString() !== userId.toString()) {
+    throw new AppError("Access denied", 403);
+  }
+}
+
 router.use(verifyToken, requireUser);
 
 router.get("/", async (req, res) => {
   const { exams, questions, attempts } = getCollections();
 
   if (req.user.role === "admin") {
-    const list = await exams.find({}).sort({ createdAt: -1 }).toArray();
+    const list = await exams.find({ createdBy: req.user._id }).sort({ createdAt: -1 }).toArray();
     const enriched = await Promise.all(
       list.map(async (exam) => {
         const [questionCount, attemptCount] = await Promise.all([
@@ -109,6 +116,7 @@ router.get("/:id", async (req, res) => {
   if (!exam) throw new AppError("Exam not found", 404);
 
   if (req.user.role === "admin") {
+    assertExamOwner(exam, req.user._id);
     const examQuestions = await questions.find({ examId }).sort({ order: 1 }).toArray();
     return res.json({ exam, questions: examQuestions });
   }
@@ -127,7 +135,7 @@ router.patch("/:id", requireRole("admin"), async (req, res) => {
   const { exams } = getCollections();
 
   const existing = await exams.findOne({ _id: examId });
-  if (!existing) throw new AppError("Exam not found", 404);
+  assertExamOwner(existing, req.user._id);
 
   const updates = { ...body };
   if (body.timing) updates.timing = { ...existing.timing, ...body.timing };
@@ -143,7 +151,7 @@ router.post("/:id/duplicate", requireRole("admin"), async (req, res) => {
   const { exams, questions } = getCollections();
 
   const source = await exams.findOne({ _id: examId });
-  if (!source) throw new AppError("Exam not found", 404);
+  assertExamOwner(source, req.user._id);
 
   const { _id, ...rest } = source;
   const newExam = {
@@ -173,8 +181,10 @@ router.delete("/:id", requireRole("admin"), async (req, res) => {
   const examId = toObjectId(req.params.id);
   const { exams, questions, invites } = getCollections();
 
-  const del = await exams.deleteOne({ _id: examId });
-  if (del.deletedCount === 0) throw new AppError("Exam not found", 404);
+  const existing = await exams.findOne({ _id: examId });
+  assertExamOwner(existing, req.user._id);
+
+  await exams.deleteOne({ _id: examId });
 
   await Promise.all([
     questions.deleteMany({ examId }),

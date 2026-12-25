@@ -20,9 +20,25 @@ router.use(verifyToken, requireUser, requireRole("admin"));
 
 router.get("/students", async (req, res) => {
   const q = String(req.query.q || "").trim();
-  const { users } = getCollections();
+  const { exams, attempts, users } = getCollections();
 
-  const filter = { role: "student" };
+  const myExams = await exams
+    .find({ createdBy: req.user._id })
+    .project({ _id: 1 })
+    .toArray();
+  const myExamIds = myExams.map((e) => e._id);
+  if (myExamIds.length === 0) {
+    return res.json({ students: [] });
+  }
+
+  const studentIds = await attempts.distinct("studentId", {
+    examId: { $in: myExamIds },
+  });
+  if (studentIds.length === 0) {
+    return res.json({ students: [] });
+  }
+
+  const filter = { role: "student", _id: { $in: studentIds } };
   if (q) {
     filter.$or = [
       { name: { $regex: q, $options: "i" } },
@@ -35,15 +51,37 @@ router.get("/students", async (req, res) => {
   res.json({ students });
 });
 
+async function assertTeacherHasStudent(teacherId, studentId) {
+  const { exams, attempts } = getCollections();
+  const myExams = await exams
+    .find({ createdBy: teacherId })
+    .project({ _id: 1 })
+    .toArray();
+  const myExamIds = myExams.map((e) => e._id);
+  if (myExamIds.length === 0) {
+    throw new AppError("Access denied", 403);
+  }
+  const hasAttempt = await attempts.findOne({
+    studentId,
+    examId: { $in: myExamIds },
+  });
+  if (!hasAttempt) {
+    throw new AppError("Access denied", 403);
+  }
+}
+
 router.patch("/:id/block", async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) {
     throw new AppError("Invalid user ID", 400);
   }
+  const studentObjId = new ObjectId(req.params.id);
+  await assertTeacherHasStudent(req.user._id, studentObjId);
+
   const { blocked } = blockSchema.parse(req.body);
   const { users } = getCollections();
 
   const upd = await users.findOneAndUpdate(
-    { _id: new ObjectId(req.params.id), role: "student" },
+    { _id: studentObjId, role: "student" },
     { $set: { blocked } },
     { returnDocument: "after" }
   );
@@ -56,11 +94,14 @@ router.patch("/:id/student-id", async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) {
     throw new AppError("Invalid user ID", 400);
   }
+  const studentObjId = new ObjectId(req.params.id);
+  await assertTeacherHasStudent(req.user._id, studentObjId);
+
   const { studentId } = studentIdSchema.parse(req.body);
   const { users } = getCollections();
 
   const upd = await users.findOneAndUpdate(
-    { _id: new ObjectId(req.params.id), role: "student" },
+    { _id: studentObjId, role: "student" },
     { $set: { studentId } },
     { returnDocument: "after" }
   );

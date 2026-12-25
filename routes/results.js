@@ -12,24 +12,45 @@ function toObjectId(id) {
   return new ObjectId(id);
 }
 
+function assertExamOwner(exam, userId) {
+  if (!exam) throw new AppError("Exam not found", 404);
+  if (exam.createdBy?.toString() !== userId.toString()) {
+    throw new AppError("Access denied", 403);
+  }
+}
+
 router.use(verifyToken, requireUser, requireRole("admin"));
 
-router.get("/dashboard", async (_req, res) => {
-  const { exams, users, attempts } = getCollections();
+router.get("/dashboard", async (req, res) => {
+  const { exams, attempts } = getCollections();
 
-  const [totalExams, liveExams, totalStudents, totalAttempts, recentExams, finishedAttempts] =
-    await Promise.all([
-      exams.countDocuments({}),
-      exams.countDocuments({ status: "live" }),
-      users.countDocuments({ role: "student" }),
-      attempts.countDocuments({}),
-      exams.find({}).sort({ createdAt: -1 }).limit(5).toArray(),
-      attempts
-        .find({ status: { $in: ["submitted", "auto_submitted", "terminated"] } })
-        .project({ score: 1, totalMarks: 1 })
-        .limit(500)
-        .toArray(),
-    ]);
+  const myExams = await exams
+    .find({ createdBy: req.user._id })
+    .sort({ createdAt: -1 })
+    .toArray();
+  const myExamIds = myExams.map((e) => e._id);
+
+  const totalExams = myExams.length;
+  const liveExams = myExams.filter((e) => e.status === "live").length;
+  const recentExams = myExams.slice(0, 5);
+
+  const [distinctStudents, totalAttempts, finishedAttempts] =
+    myExamIds.length > 0
+      ? await Promise.all([
+          attempts.distinct("studentId", { examId: { $in: myExamIds } }),
+          attempts.countDocuments({ examId: { $in: myExamIds } }),
+          attempts
+            .find({
+              examId: { $in: myExamIds },
+              status: { $in: ["submitted", "auto_submitted", "terminated"] },
+            })
+            .project({ score: 1, totalMarks: 1 })
+            .limit(500)
+            .toArray(),
+        ])
+      : [[], 0, []];
+
+  const totalStudents = distinctStudents.length;
 
   const buckets = [
     { range: "0-39%", count: 0 },
@@ -58,7 +79,7 @@ router.get("/exam/:examId", async (req, res) => {
   const { exams, attempts, users } = getCollections();
 
   const exam = await exams.findOne({ _id: examId });
-  if (!exam) throw new AppError("Exam not found", 404);
+  assertExamOwner(exam, req.user._id);
 
   const list = await attempts.find({ examId }).sort({ startedAt: -1 }).toArray();
   const studentIds = [...new Set(list.map((a) => a.studentId.toString()))].map(
@@ -90,8 +111,10 @@ router.get("/attempt/:attemptId", async (req, res) => {
   const attempt = await attempts.findOne({ _id: attemptId });
   if (!attempt) throw new AppError("Attempt not found", 404);
 
-  const [exam, examQuestions, student, violationLogs] = await Promise.all([
-    exams.findOne({ _id: attempt.examId }),
+  const exam = await exams.findOne({ _id: attempt.examId });
+  assertExamOwner(exam, req.user._id);
+
+  const [examQuestions, student, violationLogs] = await Promise.all([
     questions.find({ examId: attempt.examId }).sort({ order: 1 }).toArray(),
     users.findOne({ _id: attempt.studentId }),
     violations.find({ attemptId }).sort({ createdAt: 1 }).toArray(),
@@ -105,7 +128,7 @@ router.get("/exam/:examId/export", async (req, res) => {
   const { exams, attempts, users } = getCollections();
 
   const exam = await exams.findOne({ _id: examId });
-  if (!exam) throw new AppError("Exam not found", 404);
+  assertExamOwner(exam, req.user._id);
 
   const list = await attempts.find({ examId }).sort({ startedAt: -1 }).toArray();
   const studentIds = [...new Set(list.map((a) => a.studentId.toString()))].map(
@@ -175,13 +198,16 @@ router.get("/exam/:examId/export", async (req, res) => {
 
 router.delete("/attempt/:attemptId", async (req, res) => {
   const attemptId = toObjectId(req.params.attemptId);
-  const { attempts, violations } = getCollections();
+  const { exams, attempts, violations } = getCollections();
 
-  const result = await attempts.deleteOne({ _id: attemptId });
-  if (result.deletedCount === 0) {
+  const attempt = await attempts.findOne({ _id: attemptId });
+  if (!attempt) {
     throw new AppError("Attempt not found", 404);
   }
+  const exam = await exams.findOne({ _id: attempt.examId });
+  assertExamOwner(exam, req.user._id);
 
+  await attempts.deleteOne({ _id: attemptId });
   await violations.deleteMany({ attemptId });
   res.json({ deleted: true });
 });

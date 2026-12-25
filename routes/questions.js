@@ -31,6 +31,13 @@ function toObjectId(id) {
   return new ObjectId(id);
 }
 
+function assertExamOwner(exam, userId) {
+  if (!exam) throw new AppError("Exam not found", 404);
+  if (exam.createdBy?.toString() !== userId.toString()) {
+    throw new AppError("Access denied", 403);
+  }
+}
+
 router.use(verifyToken, requireUser, requireRole("admin"));
 
 router.post("/exam/:examId", async (req, res) => {
@@ -42,7 +49,7 @@ router.post("/exam/:examId", async (req, res) => {
 
   const { exams, questions } = getCollections();
   const exam = await exams.findOne({ _id: examId });
-  if (!exam) throw new AppError("Exam not found", 404);
+  assertExamOwner(exam, req.user._id);
 
   const count = await questions.countDocuments({ examId });
   const doc = {
@@ -66,7 +73,7 @@ router.post("/exam/:examId/bulk", async (req, res) => {
 
   const { exams, questions } = getCollections();
   const exam = await exams.findOne({ _id: examId });
-  if (!exam) throw new AppError("Exam not found", 404);
+  assertExamOwner(exam, req.user._id);
 
   const startOrder = await questions.countDocuments({ examId });
   const docs = items.map((q, idx) => {
@@ -92,7 +99,10 @@ router.post("/exam/:examId/bulk", async (req, res) => {
 router.patch("/exam/:examId/reorder", async (req, res) => {
   const examId = toObjectId(req.params.examId);
   const { orderedIds } = reorderSchema.parse(req.body);
-  const { questions } = getCollections();
+  const { exams, questions } = getCollections();
+
+  const exam = await exams.findOne({ _id: examId });
+  assertExamOwner(exam, req.user._id);
 
   await Promise.all(
     orderedIds.map((id, index) =>
@@ -109,10 +119,13 @@ router.patch("/exam/:examId/reorder", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   const questionId = toObjectId(req.params.id);
   const body = questionSchema.partial().parse(req.body);
-  const { questions } = getCollections();
+  const { exams, questions } = getCollections();
 
   const existing = await questions.findOne({ _id: questionId });
   if (!existing) throw new AppError("Question not found", 404);
+
+  const exam = await exams.findOne({ _id: existing.examId });
+  assertExamOwner(exam, req.user._id);
 
   const nextOptions = body.options || existing.options;
   const nextCorrect = body.correctIndex ?? existing.correctIndex;
@@ -127,11 +140,15 @@ router.patch("/:id", async (req, res) => {
 
 router.delete("/:id", async (req, res) => {
   const questionId = toObjectId(req.params.id);
-  const { questions } = getCollections();
+  const { exams, questions } = getCollections();
 
-  const del = await questions.deleteOne({ _id: questionId });
-  if (del.deletedCount === 0) throw new AppError("Question not found", 404);
+  const existing = await questions.findOne({ _id: questionId });
+  if (!existing) throw new AppError("Question not found", 404);
 
+  const exam = await exams.findOne({ _id: existing.examId });
+  assertExamOwner(exam, req.user._id);
+
+  await questions.deleteOne({ _id: questionId });
   res.json({ message: "Question deleted" });
 });
 
